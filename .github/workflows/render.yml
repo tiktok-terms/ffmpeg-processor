@@ -1,0 +1,64 @@
+name: Render video
+
+on:
+  workflow_dispatch:
+    inputs:
+      callback_url:
+        description: "n8n Wait-node resume URL (receives the finished mp4)"
+        required: true
+        type: string
+      payload:
+        description: "JSON body for /render (image_url, music_url, quote_text, ...)"
+        required: true
+        type: string
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CALLBACK_URL: ${{ inputs.callback_url }}
+      PAYLOAD: ${{ inputs.payload }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install ffmpeg and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core fonts-dejavu-extra
+
+      - name: Install dependencies
+        run: npm install --omit=dev
+
+      - name: Start render server
+        run: |
+          nohup node server.js > server.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:3000/health && exit 0
+            sleep 1
+          done
+          cat server.log
+          exit 1
+
+      - name: Render
+        run: |
+          echo "$PAYLOAD" > payload.json
+          curl -sS --fail-with-body -X POST http://localhost:3000/render \
+            -H "Content-Type: application/json" \
+            --data @payload.json \
+            -o video.mp4
+          ls -la video.mp4
+
+      - name: Send video back to n8n
+        run: |
+          curl -sS --fail-with-body -X POST "$CALLBACK_URL" -F "data=@video.mp4;type=video/mp4"
+
+      - name: Report failure to n8n
+        if: failure()
+        run: |
+          curl -sS -X POST "$CALLBACK_URL" -H "Content-Type: application/json" \
+            -d "{\"error\":\"render failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID\"}" || true
